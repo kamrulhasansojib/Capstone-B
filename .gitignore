@@ -1,23 +1,42 @@
+
+# ==========================================
+# Node.js
+# ==========================================
 node_modules/
 dist/
 build/
 
+# ==========================================
+# Python Environment
+# ==========================================
 .venv/
 venv/
 __pycache__/
 *.py[cod]
 
+# ==========================================
+# Environment Variables
+# ==========================================
 .env
 .env.*
 !.env.example
 
+# ==========================================
+# Logs
+# ==========================================
 *.log
 
+# ==========================================
+# Datasets (Do not upload raw datasets)
+# ==========================================
 /Small HAM/
 /raw_dataset_700/
 /processed_dataset_700/
 /data/
 
+# ==========================================
+# Trained Models (Keep model files locally)
+# ==========================================
 /models/
 *.keras
 *.h5
@@ -26,11 +45,32 @@ __pycache__/
 *.onnx
 *.tflite
 
+# ==========================================
+# Temporary Files
+# ==========================================
 /temp/
-
 desktop.ini
 Thumbs.db
 
+# ==========================================
+# IDE Settings
+# ==========================================
 .vscode/
 .idea/
 
+# ==========================================
+# KEEP EVALUATION OUTPUTS
+# ==========================================
+# Evaluation images, graphs, reports and CSV files
+# are intentionally NOT ignored.
+# Keep these folders visible to Git:
+#
+# ai_models/classification/evaluation/
+# ai_models/classification/explainability/
+# ai_models/classification/reliability/
+# ai_models/segmentation/
+# outputs_b3_v2/
+# segmentation_outputs/
+#
+# PNG, JPG, JPEG, CSV and JSON results
+# will be included unless inside an ignored folder.

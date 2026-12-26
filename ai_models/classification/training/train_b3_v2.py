@@ -12,11 +12,11 @@ from sklearn.metrics import (accuracy_score, balanced_accuracy_score,
 # ---------------- CONFIG ----------------
 SEED = 42
 IMAGE_SIZE = (300, 300)
-BATCH_SIZE = 4            # RAM kom, tai 4
+BATCH_SIZE = 4            
 HEAD_EPOCHS = 6
 FINE_EPOCHS = 30
-UNFREEZE_LAST = 80        # 200 theke kom, memory bachbe
-SKIP_HEAD = False         # crash er por True koro (head_weights.h5 thakte hobe)
+UNFREEZE_LAST = 80        
+SKIP_HEAD = False         
 CLASS_NAMES = ["AKIEC", "BCC", "BKL", "DF", "MEL", "NV", "VASC"]
 
 DATASET_ROOT = Path(r"F:\SkinSense-Datasets\Balance Dataset\HAM10000_Balanced_20261014_000220")

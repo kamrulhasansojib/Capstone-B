@@ -18,17 +18,19 @@ from scipy import ndimage
 ROOT = Path(__file__).resolve().parent
 MODEL_DIR = ROOT / "models"
 SEG_DIR = MODEL_DIR / "segmentation"
+CLF_DIR = MODEL_DIR / "classifier"
 
-# New B3 v2 model and bias file; old model is fallback.
-NEW_CLASSIFIER_PATH = ROOT / "outputs_b3_v2" / "b3_v2_best.keras"
-NEW_BIAS_PATH = ROOT / "outputs_b3_v2" / "bias.json"
-OLD_CLASSIFIER_PATH = MODEL_DIR / "skinsense_efficientnetb3_balanced_best.keras"
+# Xception classifier (best checkpoint first, final model as fallback).
+CLASSIFIER_PATH = CLF_DIR / "best_xception.keras"
+FALLBACK_CLASSIFIER_PATH = CLF_DIR / "xception_model.keras"
+CLASSIFIER_NAME = "Xception"
 
 # New MobileNetV2 U-Net; old tiny U-Net is fallback.
 NEW_SEGMENTATION_PATH = SEG_DIR / "isic_unet_mnv2_best.keras"
 OLD_SEGMENTATION_PATH = SEG_DIR / "isic_unet_split_best.keras"
 THRESHOLD_REPORT_PATH = SEG_DIR / "threshold_report.json"
 
+# Same order as training (sorted folder names, normal excluded).
 CLASS_NAMES = ["AKIEC", "BCC", "BKL", "DF", "MEL", "NV", "VASC"]
 
 CLASS_DESCRIPTIONS = {
@@ -41,8 +43,8 @@ CLASS_DESCRIPTIONS = {
     "VASC": "Vascular Lesions",
 }
 
-CLASSIFICATION_SIZE = (300, 300)
-USE_TTA = True
+CLASSIFICATION_SIZE = (224, 224)
+USE_TTA = True  # original + horizontal flip (training used horizontal flip only)
 USE_SEGMENTATION_TTA = True
 
 # Mask max side (boro image e slow hoy na)
@@ -69,6 +71,17 @@ def load_default_threshold(default=0.5):
 
 
 DEFAULT_THRESHOLD = load_default_threshold()
+
+# Model-level accuracy saved from the notebook (metrics.json).
+METRICS_PATH = CLF_DIR / "metrics.json"
+
+
+def load_model_accuracy():
+    try:
+        with METRICS_PATH.open("r", encoding="utf-8") as file:
+            return f'{float(json.load(file)["accuracy"]) * 100:.2f}%'
+    except Exception:
+        return "—"
 
 
 # =====================================================
@@ -323,34 +336,10 @@ def load_model(model_path):
     return tf.keras.models.load_model(str(model_path), compile=False)
 
 
-@st.cache_data
-def load_bias(bias_path):
-    path = Path(bias_path)
-    if not path.is_file():
-        return np.zeros(len(CLASS_NAMES), dtype=np.float32)
-
-    with path.open("r", encoding="utf-8") as file:
-        bias_data = json.load(file)
-
-    bias_dict = bias_data.get("bias", {})
-    return np.array(
-        [float(bias_dict.get(name, 0.0)) for name in CLASS_NAMES],
-        dtype=np.float32,
-    )
-
-
 def get_classifier_config():
-    """Prefer v2 model; use the previous classifier if v2 is absent."""
-    if NEW_CLASSIFIER_PATH.is_file():
-        bias = load_bias(str(NEW_BIAS_PATH))
-        return NEW_CLASSIFIER_PATH, bias, "EfficientNetB3 v2", USE_TTA
-
-    return (
-        OLD_CLASSIFIER_PATH,
-        np.zeros(len(CLASS_NAMES), dtype=np.float32),
-        "EfficientNetB3 (balanced v1)",
-        False,
-    )
+    """Xception best checkpoint; final saved model if best is missing."""
+    path = CLASSIFIER_PATH if CLASSIFIER_PATH.is_file() else FALLBACK_CLASSIFIER_PATH
+    return path, CLASSIFIER_NAME, USE_TTA
 
 
 def get_segmentation_path():
@@ -367,15 +356,17 @@ def get_segmentation_path():
 # 7. IMAGE PREPROCESSING
 # =====================================================
 
-def prepare_classification_image(image):
-    # Match v2 training: center-crop square, then resize.
-    image = ImageOps.fit(
-        image.convert("RGB"),
+def resize_for_classifier(image):
+    # Same as training (flow_from_directory): direct resize, no center-crop.
+    return image.convert("RGB").resize(
         CLASSIFICATION_SIZE,
-        method=Image.Resampling.BILINEAR,
-        centering=(0.5, 0.5),
+        Image.Resampling.BILINEAR,
     )
-    array = np.asarray(image, dtype=np.float32)
+
+
+def prepare_classification_image(image):
+    # Training used rescale=1/255 only.
+    array = np.asarray(resize_for_classifier(image), dtype=np.float32) / 255.0
     return np.expand_dims(array, axis=0)
 
 
@@ -395,7 +386,7 @@ def prepare_segmentation_image(image, size_hw):
 # =====================================================
 
 def classify_image(image):
-    model_path, bias, model_name, use_tta = get_classifier_config()
+    model_path, model_name, use_tta = get_classifier_config()
 
     if not model_path.is_file():
         raise FileNotFoundError(f"Classifier model not found: {model_path}")
@@ -404,13 +395,7 @@ def classify_image(image):
     x = prepare_classification_image(image)
 
     if use_tta:
-        views = [
-            x,
-            x[:, :, ::-1, :],       # horizontal flip
-            x[:, ::-1, :, :],       # vertical flip
-            x[:, ::-1, ::-1, :],    # both flips
-        ]
-        views = [np.ascontiguousarray(view) for view in views]
+        views = [x, np.ascontiguousarray(x[:, :, ::-1, :])]  # original + hflip
         probs = np.mean(
             [classifier.predict(view, verbose=0)[0] for view in views],
             axis=0,
@@ -418,22 +403,20 @@ def classify_image(image):
     else:
         probs = classifier.predict(x, verbose=0)[0]
 
+    probs = np.asarray(probs, dtype=np.float32)
+
     if probs.ndim != 1 or len(probs) != len(CLASS_NAMES):
         raise ValueError("Model output does not match the 7 configured classes.")
 
-    # Apply optional class bias in log-probability space.
-    logits = np.log(np.clip(probs, 1e-9, 1.0)) + bias
-    logits -= logits.max()
-    adjusted = np.exp(logits)
-    adjusted /= adjusted.sum()
+    probs = probs / max(float(probs.sum()), 1e-9)
 
-    index = int(np.argmax(adjusted))
+    index = int(np.argmax(probs))
     predicted_class = CLASS_NAMES[index]
 
     return {
         "class": predicted_class,
         "description": CLASS_DESCRIPTIONS[predicted_class],
-        "score": float(adjusted[index]) * 100,
+        "score": float(probs[index]) * 100,
         "model_name": model_name,
         "tta": use_tta,
     }
@@ -655,13 +638,8 @@ if uploaded_file is not None:
     image.save(original_buffer, format="PNG")
     original_base64 = base64.b64encode(original_buffer.getvalue()).decode("ascii")
 
-    # Exact center-crop + resize used by EfficientNetB3 classification.
-    model_input_image = ImageOps.fit(
-        image.convert("RGB"),
-        CLASSIFICATION_SIZE,
-        method=Image.Resampling.BILINEAR,
-        centering=(0.5, 0.5),
-    )
+    # Exact resize used by the Xception classifier.
+    model_input_image = resize_for_classifier(image)
     model_buffer = BytesIO()
     model_input_image.save(model_buffer, format="PNG")
     model_base64 = base64.b64encode(model_buffer.getvalue()).decode("ascii")
@@ -699,6 +677,8 @@ if uploaded_file is not None:
             score_text = "—"
             prediction_heading = "Predicted Class"
 
+        accuracy_text = load_model_accuracy()
+
         render_html(f"""
         <div class="prediction-result-card">
             <div class="prediction-info">
@@ -708,6 +688,8 @@ if uploaded_file is not None:
                 <hr>
                 <div class="result-label">Confidence Score</div>
                 <div class="score">{score_text}</div>
+                <div class="result-label" style="margin-top:18px">Model Accuracy</div>
+                <div class="score" style="font-size:28px">{accuracy_text}</div>
             </div>
             <div class="model-input-panel">
                 <div class="result-label">Model Input (Resized)</div>
@@ -736,7 +718,7 @@ if uploaded_file is not None:
         status = st.empty()
 
         try:
-            status.info("Running EfficientNetB3 classification...")
+            status.info("Running Xception classification...")
             classification_result = classify_image(image)
         except Exception as error:
             classification_error = str(error)
@@ -881,17 +863,13 @@ if results is not None:
         )
 
 
-# =====================================================
 # 14. EMPTY STATE
-# =====================================================
 
 elif uploaded_file is None:
     st.info("👆 Upload a skin image to start classification and segmentation.")
 
 
-# =====================================================
 # 15. FOOTER
-# =====================================================
 
 render_html("""
 <div class="footer">
